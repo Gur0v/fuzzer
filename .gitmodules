@@ -1,0 +1,3 @@
+[submodule "subprojects/fuzzel"]
+	path = upstream/fuzzel
+	url = https://codeberg.org/dnkl/fuzzel.git
