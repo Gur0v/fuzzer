@@ -1,10 +1,24 @@
 #include "history.hpp"
 #include <cassert>
+#include <cerrno>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <unistd.h>
+
+static bool fail_directory_sync = false;
+
+extern "C" int fsync(int fd) {
+    struct stat st;
+    if (fail_directory_sync && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
+        errno = EIO;
+        return -1;
+    }
+    return static_cast<int>(syscall(SYS_fsync, fd));
+}
 
 int main() {
     char dir[] = "/tmp/fuzzer-history-XXXXXX";
@@ -18,12 +32,17 @@ int main() {
     assert(increment_history("foo.desktop", error));
     assert(read_history(history, error));
     assert(history.size() == 2 && history.at("foo.desktop") == 2 && history.at("other desktop") == 1);
+    fail_directory_sync = true;
+    assert(!increment_history("foo.desktop", error));
+    assert(error.find("history replaced but cannot sync history directory") != std::string::npos);
+    fail_directory_sync = false;
+    assert(read_history(history, error) && history.at("foo.desktop") == 3);
     assert(!increment_history("bad\nid", error) && !error.empty());
     {
         std::ofstream out(file, std::ios::binary);
         out << "foo.desktop\t2\nbroken\n";
     }
-    assert(!read_history(history, error) && history.at("foo.desktop") == 2);
+    assert(!read_history(history, error) && history.at("foo.desktop") == 3);
     assert(!increment_history("foo.desktop", error));
     std::ifstream in(file, std::ios::binary);
     assert(std::string((std::istreambuf_iterator<char>(in)), {}) == "foo.desktop\t2\nbroken\n");

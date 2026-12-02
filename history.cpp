@@ -99,6 +99,14 @@ bool increment_history(const std::string& id, std::string& error) {
             if (close(fd) < 0 && ok) ok = fail(error, "cannot close history: " + std::string(std::strerror(errno)));
             if (ok && rename(tmp.c_str(), file.c_str()) < 0) ok = fail(error, "cannot replace history: " + std::string(std::strerror(errno)));
             if (!ok) unlink(tmp.c_str());
+            else {
+                int dirfd = open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+                if (dirfd < 0) ok = fail(error, "history replaced but cannot open history directory for sync: " + std::string(std::strerror(errno)));
+                else {
+                    if (fsync(dirfd) < 0) ok = fail(error, "history replaced but cannot sync history directory: " + std::string(std::strerror(errno)));
+                    if (close(dirfd) < 0 && ok) ok = fail(error, "history replaced but cannot close history directory: " + std::string(std::strerror(errno)));
+                }
+            }
         }
     }
     close(lock);
