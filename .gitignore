@@ -1,5 +1,5 @@
-# Object file
+# Build outputs
+/build*/
 *.o
-
-# Ada Library Information
-*.ali
+*.a
+*.so
