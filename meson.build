@@ -12,12 +12,25 @@ patched = custom_target('fuzzel-adapted',
 core = files('desktop.c', 'matcher.c', 'upstream/fuzzel/char32.c',
              'upstream/fuzzel/debug.c', 'upstream/fuzzel/log.c',
              'upstream/fuzzel/xmalloc.c', 'upstream/fuzzel/xsnprintf.c')
-executable('fuzzer', ['main.cpp', 'ui.cpp', 'icon.cpp', 'config.cpp', 'history.cpp', core, patched], dependencies: deps,
+fuzzer = executable('fuzzer', ['main.cpp', 'ui.cpp', 'icon.cpp', 'config.cpp', 'history.cpp', core, patched], dependencies: deps,
            include_directories: include_directories('.', 'upstream/fuzzel'),
            c_args: ['-D_GNU_SOURCE'], install: true)
 matcher_test = executable('test-matcher', ['test_matcher.c', 'matcher.c'])
 test('matcher', matcher_test)
+search_test = executable('test-search', ['test_search.cpp', 'matcher.c'], dependencies: dependency('glib-2.0'))
+test('search', search_test)
 config_test = executable('test-config', ['test_config.cpp', 'config.cpp'])
 test('config', config_test)
 history_test = executable('test-history', ['test_history.cpp', 'history.cpp'])
 test('history', history_test)
+desktop_test = executable('test-desktop', ['test_desktop.c', 'desktop.c',
+    'upstream/fuzzel/char32.c', 'upstream/fuzzel/debug.c', 'upstream/fuzzel/log.c',
+    'upstream/fuzzel/xmalloc.c', 'upstream/fuzzel/xsnprintf.c', patched],
+    dependencies: deps, include_directories: include_directories('.', 'upstream/fuzzel'),
+    c_args: ['-D_GNU_SOURCE'])
+test('desktop', desktop_test)
+xtst = dependency('xtst', required: false)
+if xtst.found()
+  x11_test = executable('test-x11', 'test_x11.cpp', dependencies: [dependency('x11'), xtst, dependency('threads')])
+  test('x11', x11_test, args: [fuzzer], timeout: 45)
+endif
