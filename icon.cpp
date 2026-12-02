@@ -66,34 +66,61 @@ int number(const Section& section, const char* key, int fallback) {
     long n = std::strtol(it->second.c_str(), &end, 10);
     return end != it->second.c_str() && *end == '\0' && n > 0 && n <= 100000 ? static_cast<int>(n) : fallback;
 }
-std::string lookup(const std::string& name, const std::string& theme, int size,
-                   const Strings& bases, std::set<std::string>& visited) {
-    if (!safe_component(theme) || !visited.insert(theme).second) return {};
-    std::map<std::string, Section> sections;
-    for (const auto& base : bases) {
-        std::ifstream input(base + "/" + theme + "/index.theme");
-        if (!input) continue;
-        std::string line, section;
-        while (std::getline(input, line)) {
-            line = trim(line);
-            if (line.empty() || line[0] == '#') continue;
-            if (line.front() == '[' && line.back() == ']') section = line.substr(1, line.size() - 2);
-            else {
-                auto eq = line.find('=');
-                if (eq != std::string::npos) sections[section][trim(line.substr(0, eq))] = trim(line.substr(eq + 1));
-            }
-        }
-        break;
+using Sections = std::map<std::string, Section>;
+struct ThemeCache {
+    Strings bases = roots();
+    Strings pixmaps;
+    std::map<std::string, Sections> themes;
+
+    ThemeCache() {
+        const char* data = std::getenv("XDG_DATA_DIRS");
+        for (const auto& dir : split(data && *data ? data : "/usr/local/share:/usr/share", ':'))
+            if (dir.front() == '/') pixmaps.push_back(dir + "/pixmaps");
     }
-    auto& main = sections["Icon Theme"];
-    Strings dirs = split(main["Directories"], ',');
-    auto scaled = split(main["ScaledDirectories"], ',');
+
+    const Sections& metadata(const std::string& theme) {
+        auto [it, inserted] = themes.try_emplace(theme);
+        if (!inserted) return it->second;
+        auto& sections = it->second;
+        for (const auto& base : bases) {
+            std::ifstream input(base + "/" + theme + "/index.theme");
+            if (!input) continue;
+            std::string line, section;
+            while (std::getline(input, line)) {
+                line = trim(line);
+                if (line.empty() || line[0] == '#') continue;
+                if (line.front() == '[' && line.back() == ']') section = line.substr(1, line.size() - 2);
+                else {
+                    auto eq = line.find('=');
+                    if (eq != std::string::npos) sections[section][trim(line.substr(0, eq))] = trim(line.substr(eq + 1));
+                }
+            }
+            break;
+        }
+        return sections;
+    }
+};
+
+std::string lookup(const std::string& name, const std::string& theme, int size,
+                   ThemeCache& cache, std::set<std::string>& visited) {
+    if (!safe_component(theme) || !visited.insert(theme).second) return {};
+    const auto& sections = cache.metadata(theme);
+    static const Section empty;
+    auto section = sections.find("Icon Theme");
+    const auto& main = section == sections.end() ? empty : section->second;
+    auto value = [](const Section& s, const char* key) {
+        auto it = s.find(key);
+        return it == s.end() ? std::string{} : it->second;
+    };
+    Strings dirs = split(value(main, "Directories"), ',');
+    auto scaled = split(value(main, "ScaledDirectories"), ',');
     dirs.insert(dirs.end(), scaled.begin(), scaled.end());
     std::string best;
     int best_distance = std::numeric_limits<int>::max();
     for (const auto& dir : dirs) {
         if (!safe_dir(dir)) continue;
-        const auto& meta = sections[dir];
+        auto found = sections.find(dir);
+        const auto& meta = found == sections.end() ? empty : found->second;
         int nominal = number(meta, "Size", 0);
         if (!nominal) continue;
         int scale = number(meta, "Scale", 1);
@@ -108,7 +135,7 @@ std::string lookup(const std::string& name, const std::string& theme, int size,
         long long low = static_cast<long long>(min) * scale, high = static_cast<long long>(max) * scale;
         int distance = static_cast<int>(std::min<long long>(std::numeric_limits<int>::max(), size < low ? low - size : size > high ? size - high : 0));
         if (distance >= best_distance) continue;
-        for (const auto& base : bases) {
+        for (const auto& base : cache.bases) {
             for (const char* ext : {".png", ".svg"}) {
                 std::string path = base + "/" + theme + "/" + dir + "/" + name + ext;
                 if (exists(path)) { best = path; best_distance = distance; break; }
@@ -117,8 +144,8 @@ std::string lookup(const std::string& name, const std::string& theme, int size,
         }
     }
     if (!best.empty()) return best;
-    for (const auto& inherited : split(main["Inherits"], ',')) {
-        auto path = lookup(name, inherited, size, bases, visited);
+    for (const auto& inherited : split(value(main, "Inherits"), ',')) {
+        auto path = lookup(name, inherited, size, cache, visited);
         if (!path.empty()) return path;
     }
     return {};
@@ -172,16 +199,14 @@ cairo_surface_t* load_icon(const std::string& name, const std::string& theme, in
     if (name.empty() || size <= 0 || size > 4096 || name.find('\0') != std::string::npos) return nullptr;
     if (name.front() == '/') return render(name, size);
     if (!safe_component(name) || (!theme.empty() && !safe_component(theme))) return nullptr;
-    auto bases = roots();
+    static ThemeCache cache;
     std::set<std::string> visited;
-    auto path = lookup(name, theme.empty() ? "hicolor" : theme, size, bases, visited);
-    if (path.empty()) path = lookup(name, "hicolor", size, bases, visited);
+    auto path = lookup(name, theme.empty() ? "hicolor" : theme, size, cache, visited);
+    if (path.empty()) path = lookup(name, "hicolor", size, cache, visited);
     if (path.empty()) {
-        const char* data = std::getenv("XDG_DATA_DIRS");
-        for (const auto& dir : split(data && *data ? data : "/usr/local/share:/usr/share", ':')) {
-            if (dir.front() != '/') continue;
+        for (const auto& dir : cache.pixmaps) {
             for (const char* ext : {".png", ".svg"}) {
-                auto candidate = dir + "/pixmaps/" + name + ext;
+                auto candidate = dir + "/" + name + ext;
                 if (exists(candidate)) { path = candidate; break; }
             }
             if (!path.empty()) break;
