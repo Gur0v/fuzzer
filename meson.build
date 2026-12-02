@@ -1,0 +1,23 @@
+project('fuzzer', ['c', 'cpp'], version: '0.1.0', default_options: ['c_std=c11', 'cpp_std=c++17', 'warning_level=2'])
+
+deps = [dependency('x11'), dependency('xrandr'), dependency('cairo'),
+        dependency('pangocairo'), dependency('pangoft2'), dependency('fontconfig'), dependency('glib-2.0'), dependency('fcft'),
+        dependency('pixman-1'), dependency('tllist'), dependency('threads')]
+upstream = meson.current_source_dir() / 'upstream/fuzzel'
+patched = custom_target('fuzzel-adapted',
+    input: ['patches/fuzzel.patch', 'upstream/fuzzel/application.c',
+            'upstream/fuzzel/application.h', 'upstream/fuzzel/xdg.c', 'upstream/fuzzel/xdg.h', 'upstream/fuzzel/icon.h'],
+    output: ['application.c', 'application.h', 'xdg.c', 'xdg.h', 'icon.h'],
+    command: ['sh', files('prepare-fuzzel.sh'), upstream, meson.current_source_dir() / 'patches/fuzzel.patch', '@OUTDIR@'])
+core = files('desktop.c', 'matcher.c', 'upstream/fuzzel/char32.c',
+             'upstream/fuzzel/debug.c', 'upstream/fuzzel/log.c',
+             'upstream/fuzzel/xmalloc.c', 'upstream/fuzzel/xsnprintf.c')
+executable('fuzzer', ['main.cpp', 'ui.cpp', 'icon.cpp', 'config.cpp', 'history.cpp', core, patched], dependencies: deps,
+           include_directories: include_directories('.', 'upstream/fuzzel'),
+           c_args: ['-D_GNU_SOURCE'], install: true)
+matcher_test = executable('test-matcher', ['test_matcher.c', 'matcher.c'])
+test('matcher', matcher_test)
+config_test = executable('test-config', ['test_config.cpp', 'config.cpp'])
+test('config', config_test)
+history_test = executable('test-history', ['test_history.cpp', 'history.cpp'])
+test('history', history_test)
