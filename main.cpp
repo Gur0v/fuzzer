@@ -4,9 +4,10 @@
 extern "C" {
 #include "matcher.h"
 }
-#include <glib.h>
+#include "search.hpp"
 #include <algorithm>
 #include <clocale>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -14,12 +15,6 @@ extern "C" {
 #include <stdexcept>
 #include <string>
 #include <vector>
-
-static std::string lower(const std::string& s) {
-    char* p = g_utf8_strdown(s.c_str(), -1);
-    if (!p) return {};
-    std::string result(p); g_free(p); return result;
-}
 
 int main(int argc, char** argv) {
     std::setlocale(LC_ALL, "");
@@ -69,15 +64,24 @@ int main(int argc, char** argv) {
         History history;
         std::string history_error;
         if (!dmenu && !read_history(history, history_error)) std::cerr << "fuzzer: " << history_error << '\n';
-        std::vector<std::string> folded;
-        for (const auto& entry : entries) folded.push_back(lower(entry.text));
+        std::vector<std::vector<SearchText>> fields;
+        for (const auto& entry : entries) {
+            fields.push_back({SearchText(entry.text)});
+            if (!dmenu) {
+                const char* generic = desktop_generic_name(desktop.get(), entry.index);
+                const char* file = desktop_file(desktop.get(), entry.index);
+                if (generic) fields.back().emplace_back(generic);
+                if (file) {
+                    const char* basename = std::strrchr(file, '/');
+                    fields.back().emplace_back(basename ? basename + 1 : file);
+                }
+            }
+        }
         auto filter = [&](const std::string& input) {
-            std::string query = lower(input);
             std::vector<std::pair<size_t, size_t>> scored;
             for (size_t i = 0; i < entries.size(); ++i) {
-                size_t count = 0, score = 0;
-                if (matcher_fzf(folded[i].c_str(), query.c_str(), nullptr, 0, &count, &score) == 1)
-                    scored.emplace_back(i, score);
+                auto match = search(fields[i], input);
+                if (match.matched) scored.emplace_back(i, match.score);
             }
             std::stable_sort(scored.begin(), scored.end(), [&](const auto& a, const auto& b) {
                 if (a.second != b.second) return a.second > b.second;
@@ -99,7 +103,11 @@ int main(int argc, char** argv) {
                 std::cout << result.selected << '\n';
             } else std::cout << (result.has_selection ? entries.at(result.selected).text : result.input) << '\n';
         } else if (result.has_selection) {
-            if (desktop_launch(desktop.get(), result.selected) < 0) throw std::runtime_error(std::string("cannot launch application: ") + std::strerror(errno));
+            if (desktop_launch(desktop.get(), result.selected) < 0) {
+                if (errno == ENXIO) throw std::runtime_error("terminal application requires TERMINAL, for example 'xterm -e'");
+                if (errno == EINVAL) throw std::runtime_error("invalid desktop command or terminal configuration (for example, use TERMINAL='xterm -e')");
+                throw std::runtime_error(std::string("cannot launch application: ") + std::strerror(errno));
+            }
             const char* id = desktop_id(desktop.get(), result.selected);
             if (id && !increment_history(id, history_error)) std::cerr << "fuzzer: " << history_error << '\n';
         } else throw std::runtime_error("no matching application");
