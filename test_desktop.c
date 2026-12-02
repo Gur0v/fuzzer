@@ -70,5 +70,19 @@ int main(void) {
         snprintf(file, sizeof(file), "%s/%s", dir, names[i]); unlink(file);
         snprintf(file, sizeof(file), "%s/%s", lowerdir, names[i]); unlink(file);
     }
+    char target[512], alias[512], cycle[512];
+    snprintf(target, sizeof(target), "%s/target", root); assert(!mkdir(target, 0700));
+    snprintf(file, sizeof(file), "%s/target/app.desktop", root);
+    f = fopen(file, "w"); assert(f); assert(fputs("[Desktop Entry]\nName=Linked directory\nExec=/bin/true\n", f) >= 0); assert(!fclose(f));
+    snprintf(alias, sizeof(alias), "%s/applications/linked", root); assert(!symlink(target, alias));
+    snprintf(link, sizeof(link), "%s/applications/other", root); assert(!symlink(target, link));
+    snprintf(cycle, sizeof(cycle), "%s/target/cycle", root); assert(!symlink(dir, cycle));
+    snprintf(file, sizeof(file), "%s/applications/linked-app.desktop", lower);
+    f = fopen(file, "w"); assert(f); assert(fputs("[Desktop Entry]\nName=Lower priority\nExec=/bin/true\n", f) >= 0); assert(!fclose(f));
+    l = desktop_discover(NULL, 0); assert(l && desktop_count(l) == 2);
+    assert(has_name(l, "Linked directory") && !has_name(l, "Lower priority"));
+    desktop_free(l);
+    unlink(file); unlink(cycle); unlink(link); unlink(alias);
+    snprintf(file, sizeof(file), "%s/target/app.desktop", root); unlink(file); rmdir(target);
     rmdir(lowerdir); rmdir(lower); rmdir(dir); rmdir(root); return 0;
 }

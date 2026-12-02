@@ -336,7 +336,7 @@
 -                    occurrences++;
 -                    pos += placeholder_len;
 -                }
--
+ 
 -                // Calculate final string size
 -                assert(terminal_len >= occurrences * placeholder_len); // should be true, so let's assert it is
 -                size_t final_len = terminal_len - occurrences * placeholder_len + occurrences * exec_len + 1;
@@ -350,7 +350,7 @@
 -                    size_t prefix_len = pos - src;
 -                    memcpy(dst, src, prefix_len);
 -                    dst += prefix_len;
- 
+-
 -                    // Copy the exec command
 -                    memcpy(dst, a->exec, exec_len);
 -                    dst += exec_len;
@@ -381,16 +381,43 @@
              .app_id = a->app_id,
              .title = title,
              .title_lowercase = title_lowercase,
-@@ -589,7 +539,7 @@
+@@ -586,10 +536,17 @@
+     return xstrjoin3(base_id, "-", new_part);
+ }
+ 
++struct dir_ancestor {
++    dev_t dev;
++    ino_t ino;
++    const struct dir_ancestor *parent;
++};
++
  static void
  scan_dir(DIR *d, const char *terminal, bool include_actions,
           bool filter_desktop, char_list_t *desktops,
 -         application_llist_t *applications, const char *base_id, const char *base_path)
-+         application_llist_t *applications, GHashTable *ids, const char *base_id, const char *base_path)
++         application_llist_t *applications, GHashTable *ids, const char *base_id, const char *base_path,
++         const struct dir_ancestor *parent)
  {
      int d_fd = dirfd(d);
      if (d_fd < 0) {
-@@ -637,8 +587,16 @@
+@@ -597,6 +554,16 @@
+         return;
+     }
+ 
++    struct stat dir_st;
++    if (fstat(d_fd, &dir_st) == -1) {
++        LOG_ERRNO("failed to stat directory");
++        return;
++    }
++    for (const struct dir_ancestor *a = parent; a != NULL; a = a->parent)
++        if (a->dev == dir_st.st_dev && a->ino == dir_st.st_ino)
++            return;
++    const struct dir_ancestor current = {dir_st.st_dev, dir_st.st_ino, parent};
++
+     const char *locale = setlocale(LC_MESSAGES, NULL);
+     struct locale_variants lc_messages = {NULL};
+ 
+@@ -637,6 +604,13 @@
          if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
              continue;
  
@@ -402,22 +429,18 @@
 +            continue;
 +
          struct stat st;
--        if (fstatat(d_fd, e->d_name, &st, 0) == -1) {
-+        if (fstatat(d_fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) == -1 ||
-+            (S_ISLNK(st.st_mode) && (fstatat(d_fd, e->d_name, &st, 0) == -1 || !S_ISREG(st.st_mode)))) {
+         if (fstatat(d_fd, e->d_name, &st, 0) == -1) {
              LOG_WARN("%s: failed to stat: %s", e->d_name, strerror(errno));
-             continue;
-         }
-@@ -657,7 +615,7 @@
+@@ -657,7 +631,7 @@
                  xsnprintf(nested_base_path, sizeof(nested_base_path), "%s/%s", base_path, e->d_name);
                  scan_dir(nested_d, terminal, include_actions,
                           filter_desktop, desktops,
 -                         applications, nested_base_id, nested_base_path);
-+                         applications, ids, nested_base_id, nested_base_path);
++                         applications, ids, nested_base_id, nested_base_path, &current);
                  free(nested_base_id);
                  closedir(nested_d);
              } else {
-@@ -665,13 +623,7 @@
+@@ -665,13 +639,7 @@
                  close(nested_dir_fd);
              }
          } else if (S_ISREG(st.st_mode)) {
@@ -432,7 +455,7 @@
                  continue;
  
              //LOG_DBG("%s", e->d_name);
-@@ -699,7 +651,7 @@
+@@ -699,7 +667,7 @@
                  extension = file_basename + strlen(file_basename);
  
              int chars = mbsntoc32(NULL, file_basename, extension - file_basename, 0);
@@ -441,7 +464,7 @@
  
              char32_t wfile_basename[chars + 1];
              mbsntoc32(wfile_basename, file_basename, extension - file_basename, chars);
-@@ -710,15 +662,8 @@
+@@ -710,15 +678,8 @@
  
              char *id = new_id(base_id, e->d_name);
  
@@ -459,7 +482,7 @@
                  /* Construct full desktop file path */
                  char desktop_file_path[PATH_MAX];
                  xsnprintf(desktop_file_path, sizeof(desktop_file_path), "%s/%s", base_path, e->d_name);
-@@ -726,6 +671,8 @@
+@@ -726,6 +687,8 @@
                  parse_desktop_file(f, id, wfile_basename, terminal, include_actions,
                                     filter_desktop, desktops,
                                     &lc_messages, applications, desktop_file_path);
@@ -468,7 +491,7 @@
              }
  
              free(id);
-@@ -753,6 +700,7 @@
+@@ -753,6 +716,7 @@
                    struct application_list *applications)
  {
      application_llist_t apps = tll_init();
@@ -476,16 +499,16 @@
  
      xdg_data_dirs_t dirs = xdg_data_dirs();
      tll_foreach(dirs, it) {
-@@ -763,7 +711,7 @@
+@@ -763,7 +727,7 @@
          if (fd >= 0) {
              DIR *d = fdopendir(fd);
              if (d != NULL) {
 -                scan_dir(d, terminal, include_actions, filter_desktop, desktops, &apps, NULL, path);
-+                scan_dir(d, terminal, include_actions, filter_desktop, desktops, &apps, ids, NULL, path);
++                scan_dir(d, terminal, include_actions, filter_desktop, desktops, &apps, ids, NULL, path, NULL);
                  closedir(d);
              } else {
                  LOG_ERRNO("failed to open directory stream from FD");
-@@ -772,7 +720,7 @@
+@@ -772,7 +736,7 @@
          }
      }
  
@@ -494,7 +517,7 @@
      applications->count = tll_length(apps);
      if (applications->count > 0) {
          applications->v = xmalloc(tll_length(apps) * sizeof(applications->v[0]));
-@@ -792,8 +740,9 @@
+@@ -792,8 +756,9 @@
  
      qsort(applications->v, applications->count, sizeof(applications->v[0]),
            &sort_application_by_title);
