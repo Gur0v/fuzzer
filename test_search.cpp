@@ -26,6 +26,8 @@ int main() {
     std::vector<SearchText> unmapped{SearchText("İstanbul Straße", false)};
     auto unicode_score = search(unmapped, SearchQuery("i strasse"), false);
     assert(unicode_score.matched && unicode_score.score == unicode.score && unicode_score.spans.empty());
+    auto unmapped_highlight = search(unmapped, "i strasse");
+    assert(unmapped_highlight.matched && unmapped_highlight.score == unicode.score && unmapped_highlight.spans.empty());
     assert(!search({SearchText("abc")}, "\xff").matched);
     assert(!search({SearchText("\xff")}, "a").matched);
 }

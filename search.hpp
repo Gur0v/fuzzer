@@ -77,7 +77,7 @@ inline SearchResult search(const std::vector<SearchText>& fields, const SearchQu
         }
         if (!found) return {};
         result.score += best_score;
-        if (with_spans && best_field == 0 && best_count) {
+        if (with_spans && best_field == 0 && best_count && fields[0].bytes.size() == fields[0].folded.size()) {
             std::vector<matcher_span> spans(best_count);
             size_t score = 0;
             matcher_fzf(fields[0].folded.c_str(), term.c_str(), spans.data(), best_count, &best_count, &score);
