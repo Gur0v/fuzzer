@@ -30,6 +30,8 @@ meson test -C build --print-errorlogs
 
 If you already cloned without submodules, run `git submodule update --init` before configuring the build. The build applies [`patches/fuzzel.patch`](patches/fuzzel.patch) to copies of upstream files in the build directory; it does not modify the submodule.
 
+X11 interaction tests require XTest and a dedicated test display. They skip unless `DISPLAY` and `FUZZER_TEST_DISPLAY` name the same display. For example, with Xvfb running on `:99`, run `DISPLAY=:99 FUZZER_TEST_DISPLAY=:99 meson test -C build x11 --print-errorlogs`. Do not use your active desktop for these tests; they generate keyboard input.
+
 To install with the prefix configured by Meson:
 
 ```sh
@@ -61,6 +63,8 @@ printf 'one\ntwo\nthree\n' | fuzzer --dmenu
 | `-h`, `--help` | Show usage. |
 
 Run `./build/fuzzer` instead if you have not installed it. Press Escape to cancel.
+
+For applications that require a terminal, set `TERMINAL` to a command including its execution option, such as `xterm -e`. Use `{cmd}` as a separate argument to choose where the application command is inserted.
 
 ## Configuration
 
