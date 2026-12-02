@@ -1,8 +1,6 @@
 #include "ui.hpp"
 #include "icon.hpp"
-extern "C" {
-#include "matcher.h"
-}
+#include "search.hpp"
 #include <fontconfig/fontconfig.h>
 #include <pango/pangofc-fontmap.h>
 
@@ -201,6 +199,10 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
     Atom clipboard = XInternAtom(r.d, "CLIPBOARD", False);
     Atom utf8 = XInternAtom(r.d, "UTF8_STRING", False);
     Atom paste_property = XInternAtom(r.d, "FUZZER_PASTE", False);
+    Atom incr = XInternAtom(r.d, "INCR", False);
+    bool receiving = false;
+    std::string paste;
+    int scroll = 0;
     auto draw = [&] {
         cairo_set_operator(r.cr, CAIRO_OPERATOR_SOURCE);
         color(r.cr, border_color); cairo_paint(r.cr);
@@ -212,17 +214,11 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
         auto text = [&](const std::string& s, int tx, int ty, int width, unsigned fg, const std::string* candidate, unsigned highlight) {
             PangoAttrList* attrs = pango_attr_list_new();
             if (candidate && !input.empty()) {
-                size_t count = 0, score = 0;
-                if (matcher_fzf(candidate->c_str(), input.c_str(), nullptr, 0, &count, &score) == 1 && count) {
-                    std::vector<matcher_span> spans(count);
-                    if (matcher_fzf(candidate->c_str(), input.c_str(), spans.data(), spans.size(), &count, &score) == 1) {
-                        for (const auto& span : spans) {
-                            PangoAttribute* a = pango_attr_foreground_new(((highlight >> 24) & 255) * 257, ((highlight >> 16) & 255) * 257, ((highlight >> 8) & 255) * 257);
-                            a->start_index = static_cast<guint>(s.size() - candidate->size() + span.start);
-                            a->end_index = static_cast<guint>(a->start_index + span.length);
-                            pango_attr_list_insert(attrs, a);
-                        }
-                    }
+                for (const auto& span : search({SearchText(*candidate)}, input).spans) {
+                    PangoAttribute* a = pango_attr_foreground_new(((highlight >> 24) & 255) * 257, ((highlight >> 16) & 255) * 257, ((highlight >> 8) & 255) * 257);
+                    a->start_index = static_cast<guint>(s.size() - candidate->size() + span.start);
+                    a->end_index = static_cast<guint>(a->start_index + span.length);
+                    pango_attr_list_insert(attrs, a);
                 }
             }
             pango_layout_set_attributes(r.layout, attrs);
@@ -233,12 +229,24 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
             color(r.cr, fg); cairo_move_to(r.cr, tx, ty + (row-th)/2); pango_cairo_show_layout(r.cr, r.layout);
         };
         std::string line = c.prompt + input;
-        text(line, x, y, available, foreground, nullptr, 0);
+        pango_layout_set_attributes(r.layout, nullptr);
         pango_layout_set_width(r.layout, -1);
-        std::string before = c.prompt + input.substr(0, cursor);
-        pango_layout_set_text(r.layout, before.c_str(), -1);
-        int caret; pango_layout_get_pixel_size(r.layout, &caret, nullptr);
-        if (caret < available) { color(r.cr, foreground); cairo_rectangle(r.cr, x+caret, y, 1, text_height); cairo_fill(r.cr); }
+        pango_layout_set_ellipsize(r.layout, PANGO_ELLIPSIZE_NONE);
+        pango_layout_set_text(r.layout, line.c_str(), static_cast<int>(std::min<std::size_t>(line.size(), INT_MAX)));
+        PangoRectangle caret_rect;
+        pango_layout_get_cursor_pos(r.layout, static_cast<int>(std::min<std::size_t>(c.prompt.size() + cursor, INT_MAX)), &caret_rect, nullptr);
+        int caret = PANGO_PIXELS(caret_rect.x);
+        if (caret < scroll) scroll = caret;
+        if (available > 0 && caret - scroll >= available) scroll = caret - available + 1;
+        scroll = std::max(0, scroll);
+        cairo_save(r.cr);
+        cairo_rectangle(r.cr, x, y, std::max(0, available), row);
+        cairo_clip(r.cr);
+        int th; pango_layout_get_pixel_size(r.layout, nullptr, &th);
+        color(r.cr, foreground); cairo_move_to(r.cr, x - scroll, y + (row-th)/2); pango_cairo_show_layout(r.cr, r.layout);
+        cairo_rectangle(r.cr, x + caret - scroll, y, 1, text_height); cairo_fill(r.cr);
+        cairo_restore(r.cr);
+        pango_layout_set_ellipsize(r.layout, PANGO_ELLIPSIZE_END);
         for (int i = 0; i < c.lines && top + static_cast<std::size_t>(i) < matches.size(); ++i) {
             std::size_t pos = top + i; int yy = y + row + c.inner_pad + i*row;
             if (pos == selected) { color(r.cr, selection); cairo_rectangle(r.cr, x - c.hpad/3, yy, available + 2*(c.hpad/3), row); cairo_fill(r.cr); }
@@ -266,23 +274,37 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
     draw();
     for (;;) {
         XEvent ev; XNextEvent(r.d, &ev);
+        if (ev.type == DestroyNotify && ev.xdestroywindow.window == r.w) {
+            r.w = 0;
+            return {false, input, 0, false};
+        }
         if (XFilterEvent(&ev, r.w)) continue;
         if (ev.type == Expose) { if (!ev.xexpose.count) draw(); continue; }
         if (ev.type == FocusIn) { XSetICFocus(r.ic); continue; }
         if (ev.type == FocusOut) { XUnsetICFocus(r.ic); continue; }
-        if (ev.type == DestroyNotify || (ev.type == ClientMessage && static_cast<Atom>(ev.xclient.data.l[0]) == wm_delete))
+        if (ev.type == ClientMessage && static_cast<Atom>(ev.xclient.data.l[0]) == wm_delete)
             return {false, input, 0, false};
-        if (ev.type == SelectionNotify) {
-            if (ev.xselection.property == paste_property) {
-                Atom type; int format; unsigned long n, remaining; unsigned char* data = nullptr;
-                if (XGetWindowProperty(r.d, r.w, paste_property, 0, 262144, True, utf8, &type, &format, &n, &remaining, &data) == Success &&
-                    type == utf8 && format == 8 && !remaining && data && g_utf8_validate(reinterpret_cast<char*>(data), n, nullptr)) {
-                    std::string pasted(reinterpret_cast<char*>(data), n);
-                    pasted.erase(std::remove_if(pasted.begin(), pasted.end(), [](unsigned char ch) { return ch < 32 || ch == 127; }), pasted.end());
-                    input.insert(cursor, pasted); cursor += pasted.size(); update(); draw();
+        if ((ev.type == SelectionNotify && ev.xselection.property == paste_property) ||
+            (ev.type == PropertyNotify && receiving && ev.xproperty.atom == paste_property && ev.xproperty.state == PropertyNewValue)) {
+            Atom type; int format; unsigned long n, remaining; unsigned char* data = nullptr;
+            int result = XGetWindowProperty(r.d, r.w, paste_property, 0, 262144, True, AnyPropertyType, &type, &format, &n, &remaining, &data);
+            if (ev.type == SelectionNotify && result == Success && type == incr && format == 32 && !remaining) {
+                receiving = true;
+                paste.clear();
+            } else if (result == Success && type == utf8 && format == 8 && !remaining && n <= 1048576 - paste.size()) {
+                if (n && data) paste.append(reinterpret_cast<char*>(data), n);
+                if (!receiving || !n) {
+                    if (g_utf8_validate(paste.data(), paste.size(), nullptr)) {
+                        paste.erase(std::remove_if(paste.begin(), paste.end(), [](unsigned char ch) { return ch < 32 || ch == 127; }), paste.end());
+                        input.insert(cursor, paste); cursor += paste.size(); update(); draw();
+                    }
+                    paste.clear(); receiving = false;
                 }
-                if (data) XFree(data);
+            } else {
+                paste.clear(); receiving = false;
+                XDeleteProperty(r.d, r.w, paste_property);
             }
+            if (data) XFree(data);
             continue;
         }
         if (ev.type == ButtonPress) {
