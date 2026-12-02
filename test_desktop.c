@@ -1,12 +1,24 @@
 #include "desktop.h"
 #include <assert.h>
 #include <errno.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+static void write_entry(const char *root, const char *name, const char *contents) {
+    char path[512]; snprintf(path, sizeof(path), "%s/applications/%s", root, name);
+    FILE *f = fopen(path, "w"); assert(f); assert(fputs(contents, f) >= 0); assert(!fclose(f));
+}
+
+static int has_name(desktop_list *l, const char *name) {
+    for (size_t i = 0; i < desktop_count(l); i++)
+        if (!strcmp(desktop_name(l, i), name)) return 1;
+    return 0;
+}
 
 int main(void) {
     char root[] = "/tmp/fuzzer-desktop-XXXXXX";
@@ -32,5 +44,31 @@ int main(void) {
     fflush(stdout); assert(dup2(saved, 1) >= 0); close(saved);
     f = fopen(output, "r"); assert(f); size_t n = fread(data, 1, sizeof(data)-1, f); data[n] = 0; fclose(f);
     assert(strstr(data, "hello world % Test App --icon test-icon ")); assert(strstr(data, ".desktop\n"));
-    desktop_free(l); unlink(link); unlink(file); unlink(output); rmdir(dir); rmdir(root); return 0;
+    desktop_free(l); unlink(link); unlink(file); unlink(output);
+
+    char lower[] = "/tmp/fuzzer-desktop-lower-XXXXXX"; assert(mkdtemp(lower));
+    char lowerdir[512]; snprintf(lowerdir, sizeof(lowerdir), "%s/applications", lower); assert(!mkdir(lowerdir, 0700));
+    assert(!setenv("XDG_DATA_DIRS", lower, 1));
+    write_entry(root, "same.desktop", "[Desktop Entry]\nName=Preferred\nExec=/bin/true\n");
+    write_entry(lower, "same.desktop", "[Desktop Entry]\nName=Shadowed\nExec=/bin/true\n");
+    write_entry(root, "hidden.desktop", "[Desktop Entry]\nName=Hidden\nHidden=true\nExec=/bin/true\n");
+    write_entry(lower, "hidden.desktop", "[Desktop Entry]\nName=Hidden fallback\nExec=/bin/true\n");
+    write_entry(root, "invalid.desktop", "not a desktop entry\n");
+    write_entry(lower, "invalid.desktop", "[Desktop Entry]\nName=Fallback\nExec=/bin/true\n");
+    write_entry(root, "actions.desktop", "[Desktop Entry]\nName=Actions\nExec=/bin/true\nActions=Open;\n[Desktop Action Open]\nName=Open\nExec=/bin/true\n");
+    write_entry(lower, "actions.desktop", "[Desktop Entry]\nName=Action fallback\nExec=/bin/true\n");
+    write_entry(root, "ignored.txt", "[Desktop Entry]\nName=Ignored\nExec=/bin/true\n");
+    l = desktop_discover(NULL, 0); assert(l && desktop_count(l) == 3);
+    assert(has_name(l, "Preferred") && has_name(l, "Fallback") && has_name(l, "Actions"));
+    desktop_free(l);
+    assert(setlocale(LC_ALL, "C.UTF-8"));
+    l = desktop_discover(NULL, 1); assert(l && desktop_count(l) == 4);
+    assert(has_name(l, "Preferred") && has_name(l, "Fallback") && !has_name(l, "Action fallback"));
+    desktop_free(l);
+    const char *names[] = {"same.desktop", "hidden.desktop", "invalid.desktop", "actions.desktop", "ignored.txt"};
+    for (size_t i = 0; i < sizeof(names)/sizeof(names[0]); i++) {
+        snprintf(file, sizeof(file), "%s/%s", dir, names[i]); unlink(file);
+        snprintf(file, sizeof(file), "%s/%s", lowerdir, names[i]); unlink(file);
+    }
+    rmdir(lowerdir); rmdir(lower); rmdir(dir); rmdir(root); return 0;
 }
