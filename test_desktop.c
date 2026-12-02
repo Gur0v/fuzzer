@@ -1,0 +1,36 @@
+#include "desktop.h"
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+int main(void) {
+    char root[] = "/tmp/fuzzer-desktop-XXXXXX";
+    assert(mkdtemp(root));
+    char dir[512], file[512], link[512], output[512], data[2048];
+    snprintf(dir, sizeof(dir), "%s/applications", root); assert(!mkdir(dir, 0700));
+    snprintf(file, sizeof(file), "%s/applications/a.desktop", root);
+    snprintf(link, sizeof(link), "%s/applications/b.desktop", root);
+    snprintf(output, sizeof(output), "%s/out", root);
+    FILE *f = fopen(file, "w"); assert(f);
+    fprintf(f, "[Desktop Entry]\nType=Application\nName=Test App\nGenericName=Example\nIcon=test-icon\nExec=/bin/echo \"hello\\sworld\" %%%% %%c %%i %%k %%f\nTerminal=true\n");
+    fclose(f); assert(!symlink(file, link));
+    assert(!setenv("XDG_DATA_HOME", root, 1)); assert(!setenv("XDG_DATA_DIRS", "/nonexistent", 1));
+    desktop_list *l = desktop_discover(NULL, 0); assert(l && desktop_count(l) == 2);
+    assert(desktop_generic_name(l, 0) && !strcmp(desktop_generic_name(l, 0), "Example"));
+    errno = 0; assert(desktop_launch(l, 0) == -1 && errno == ENXIO); desktop_free(l);
+    l = desktop_discover("xterm", 0); assert(l); errno = 0;
+    assert(desktop_launch(l, 0) == -1 && errno == EINVAL); desktop_free(l);
+    char terminal[1024]; snprintf(terminal, sizeof(terminal), "/usr/bin/env {cmd}");
+    l = desktop_discover(terminal, 0); assert(l && desktop_count(l) == 2);
+    int saved = dup(1); assert(saved >= 0); assert(freopen(output, "w", stdout));
+    pid_t pid = desktop_launch(l, 0); assert(pid > 0); int status; assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status));
+    fflush(stdout); assert(dup2(saved, 1) >= 0); close(saved);
+    f = fopen(output, "r"); assert(f); size_t n = fread(data, 1, sizeof(data)-1, f); data[n] = 0; fclose(f);
+    assert(strstr(data, "hello world % Test App --icon test-icon ")); assert(strstr(data, ".desktop\n"));
+    desktop_free(l); unlink(link); unlink(file); unlink(output); rmdir(dir); rmdir(root); return 0;
+}

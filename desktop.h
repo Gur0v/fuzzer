@@ -15,6 +15,7 @@ desktop_list *desktop_discover(const char *terminal, int include_actions);
 void desktop_free(desktop_list *list);
 size_t desktop_count(const desktop_list *list);
 const char *desktop_name(const desktop_list *list, size_t index);
+const char *desktop_generic_name(const desktop_list *list, size_t index);
 const char *desktop_id(const desktop_list *list, size_t index);
 const char *desktop_icon(const desktop_list *list, size_t index);
 const char *desktop_file(const desktop_list *list, size_t index);

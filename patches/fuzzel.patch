@@ -1,6 +1,16 @@
 --- a/application.c
 +++ b/application.c
-@@ -34,8 +34,8 @@
+@@ -22,9 +22,6 @@
+ static void
+ push_argv(char ***argv, size_t *size, char *arg, size_t *argc)
+ {
+-    if (arg != NULL && arg[0] == '%')
+-        return;
+-
+     if (*argc >= *size) {
+         size_t new_size = *size > 0 ? 2 * *size : 10;
+         *argv = xreallocarray(*argv, new_size, sizeof(char*));
+@@ -34,8 +31,8 @@
      (*argv)[(*argc)++] = arg;
  }
  
@@ -11,14 +21,14 @@
  {
      *argv = NULL;
      size_t argv_size = 0;
-@@ -136,245 +136,16 @@
+@@ -136,237 +133,8 @@
  
  err:
      free(*argv);
 +    *argv = NULL;
      return false;
- }
- 
+-}
+-
 -bool
 -application_execute(const struct application *app, const struct prompt *prompt,
 -                    const char *launch_prefix, const char *xdg_activation_token)
@@ -247,10 +257,10 @@
 -        close(pipe_fds[0]);
 -        return ret == 0;
 -    }
--}
--
+ }
+ 
  struct application_list *
- applications_init(void)
+@@ -374,7 +142,7 @@
  {
      struct application_list *ret = xcalloc(1, sizeof(*ret));
  
@@ -259,7 +269,7 @@
          LOG_ERR("failed to instantiate application list mutex");
          free(ret);
          return NULL;
-@@ -459,7 +230,7 @@
+@@ -459,7 +227,7 @@
          free(app);
      }
  
@@ -279,7 +289,15 @@
  
  #if defined(FUZZEL_ENABLE_SVG_LIBRSVG)
   #include <librsvg/rsvg.h>
-@@ -121,7 +121,7 @@
+@@ -64,6 +64,7 @@
+     char *id; /* Desktop File ID, as defined in the Desktop Entry specicication
+                  https://specifications.freedesktop.org/desktop-entry-spec/desktop-entry-spec-latest.html */
+     char *path;
++    bool use_terminal;
+     char *exec;
+     char *app_id;
+     char32_t *title;
+@@ -121,7 +122,7 @@
      struct application **v;
      size_t count;
      size_t visible_count;
@@ -290,16 +308,85 @@
  struct application_list *applications_init(void);
 --- a/xdg.c
 +++ b/xdg.c
-@@ -638,7 +638,7 @@
+@@ -431,59 +431,7 @@
+ 
+         if (a->name == NULL)
+             a->name = ambstoc32("<no title>");
+-
+-        if (a->use_terminal && terminal != NULL && a->exec != NULL) {
+-            char *exec_with_terminal;
+-
+-            // Check if terminal command contains {cmd} placeholder
+-            if (strstr(terminal, "{cmd}") != NULL) {
+-                // Replace all occurrences of {cmd} with the actual command
+-                const char *placeholder = "{cmd}";
+-                const size_t placeholder_len = 5; // strlen("{cmd}")
+-                const size_t exec_len = strlen(a->exec);
+-                const size_t terminal_len = strlen(terminal);
+-
+-                // Count occurrences of {cmd}
+-                size_t occurrences = 0;
+-                const char *pos = terminal;
+-                while ((pos = strstr(pos, placeholder)) != NULL) {
+-                    occurrences++;
+-                    pos += placeholder_len;
+-                }
+-
+-                // Calculate final string size
+-                assert(terminal_len >= occurrences * placeholder_len); // should be true, so let's assert it is
+-                size_t final_len = terminal_len - occurrences * placeholder_len + occurrences * exec_len + 1;
+-                exec_with_terminal = xmalloc(final_len);
+-
+-                // Replace all {cmd} occurrences
+-                const char *src = terminal;
+-                char *dst = exec_with_terminal;
+-                while ((pos = strstr(src, placeholder)) != NULL) {
+-                    // Copy part before {cmd}
+-                    size_t prefix_len = pos - src;
+-                    memcpy(dst, src, prefix_len);
+-                    dst += prefix_len;
+-
+-                    // Copy the exec command
+-                    memcpy(dst, a->exec, exec_len);
+-                    dst += exec_len;
+-
+-                    // Move past {cmd}
+-                    src = pos + placeholder_len;
+-                }
+-
+-                // Copy remaining part
+-                strcpy(dst, src);
+-            } else {
+-                // Use the old behavior: "terminal command exec"
+-                exec_with_terminal = xstrjoin3(terminal, " ", a->exec);
+-            }
+ 
+-            free(a->exec);
+-            a->exec = exec_with_terminal;
+-        }
+-
+         /* Save original action name before modifying title */
+         char32_t *saved_action_name = a->name ? xc32dup(a->name) : NULL;
+         char32_t *saved_default_name = default_action->name ? xc32dup(default_action->name) : NULL;
+@@ -537,6 +485,7 @@
+             .index = 0,  /* Not used in application mode */
+             .path = a->path,
+             .exec = a->exec,
++            .use_terminal = a->use_terminal,
+             .app_id = a->app_id,
+             .title = title,
+             .title_lowercase = title_lowercase,
+@@ -638,7 +587,8 @@
              continue;
  
          struct stat st;
 -        if (fstatat(d_fd, e->d_name, &st, 0) == -1) {
-+        if (fstatat(d_fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) == -1) {
++        if (fstatat(d_fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) == -1 ||
++            (S_ISLNK(st.st_mode) && (fstatat(d_fd, e->d_name, &st, 0) == -1 || !S_ISREG(st.st_mode)))) {
              LOG_WARN("%s: failed to stat: %s", e->d_name, strerror(errno));
              continue;
          }
-@@ -699,7 +699,7 @@
+@@ -699,7 +649,7 @@
                  extension = file_basename + strlen(file_basename);
  
              int chars = mbsntoc32(NULL, file_basename, extension - file_basename, 0);
@@ -308,7 +395,7 @@
  
              char32_t wfile_basename[chars + 1];
              mbsntoc32(wfile_basename, file_basename, extension - file_basename, chars);
-@@ -772,7 +772,7 @@
+@@ -772,7 +722,7 @@
          }
      }
  
@@ -317,7 +404,7 @@
      applications->count = tll_length(apps);
      if (applications->count > 0) {
          applications->v = xmalloc(tll_length(apps) * sizeof(applications->v[0]));
-@@ -792,7 +792,7 @@
+@@ -792,7 +742,7 @@
  
      qsort(applications->v, applications->count, sizeof(applications->v[0]),
            &sort_application_by_title);
