@@ -23,7 +23,7 @@ An X11 application launcher and dmenu-style picker inspired by [fuzzel](https://
 ```sh
 git clone --recurse-submodules https://github.com/Gur0v/fuzzer.git
 cd fuzzer
-meson setup build
+meson setup build --buildtype=release
 meson compile -C build
 meson test -C build --print-errorlogs
 ```
