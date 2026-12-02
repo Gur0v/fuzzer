@@ -13,6 +13,8 @@
 #include <pango/pangocairo.h>
 #include <algorithm>
 #include <climits>
+#include <chrono>
+#include <thread>
 #include <cstdlib>
 #include <cctype>
 #include <cmath>
@@ -172,8 +174,14 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
     XEvent mapped;
     do { XWindowEvent(r.d, r.w, StructureNotifyMask, &mapped); } while (mapped.type != MapNotify && mapped.type != DestroyNotify);
     if (mapped.type == DestroyNotify) { r.w = 0; throw std::runtime_error("window destroyed before mapping"); }
-    if (XGrabKeyboard(r.d, r.w, True, GrabModeAsync, GrabModeAsync, CurrentTime) != GrabSuccess)
-        throw std::runtime_error("cannot grab keyboard");
+    int grab;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    do {
+        grab = XGrabKeyboard(r.d, r.w, True, GrabModeAsync, GrabModeAsync, CurrentTime);
+        if (grab != AlreadyGrabbed || std::chrono::steady_clock::now() >= deadline) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    } while (true);
+    if (grab != GrabSuccess) throw std::runtime_error("cannot grab keyboard");
     XSetICFocus(r.ic);
 
     std::string input;
@@ -183,7 +191,9 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
     std::map<std::string, Icon> icons;
     int icon_size = std::min(std::max(0, row - descent), 4096);
     bool has_icons = false;
+    std::map<std::size_t, std::vector<matcher_span>> highlights;
     auto update = [&] {
+        highlights.clear();
         matches = filter(input);
         for (auto i : matches) if (i >= entries.size()) throw std::out_of_range("filter returned invalid entry position");
         has_icons = c.icons_enabled && std::any_of(matches.begin(), matches.end(), [&](std::size_t i) {
@@ -211,12 +221,12 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
         }
         cairo_set_operator(r.cr, CAIRO_OPERATOR_OVER);
         int x = c.border + c.hpad, y = c.border + c.vpad, available = width - 2*x;
-        auto text = [&](const std::string& s, int tx, int ty, int width, unsigned fg, const std::string* candidate, unsigned highlight) {
+        auto text = [&](const std::string& s, int tx, int ty, int width, unsigned fg, const std::vector<matcher_span>* spans, unsigned highlight) {
             PangoAttrList* attrs = pango_attr_list_new();
-            if (candidate && !input.empty()) {
-                for (const auto& span : search({SearchText(*candidate)}, input).spans) {
+            if (spans) {
+                for (const auto& span : *spans) {
                     PangoAttribute* a = pango_attr_foreground_new(((highlight >> 24) & 255) * 257, ((highlight >> 16) & 255) * 257, ((highlight >> 8) & 255) * 257);
-                    a->start_index = static_cast<guint>(s.size() - candidate->size() + span.start);
+                    a->start_index = static_cast<guint>(span.start);
                     a->end_index = static_cast<guint>(a->start_index + span.length);
                     pango_attr_list_insert(attrs, a);
                 }
@@ -265,8 +275,15 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
                     cairo_restore(r.cr);
                 }
             }
+            const std::vector<matcher_span>* spans = nullptr;
+            if (!input.empty()) {
+                auto it = highlights.find(matches[pos]);
+                if (it == highlights.end())
+                    it = highlights.emplace(matches[pos], search({SearchText(e.text)}, input).spans).first;
+                spans = &it->second;
+            }
             text(e.text, x + offset, yy, available - offset,
-                 pos == selected ? selection_text : foreground, &e.text,
+                 pos == selected ? selection_text : foreground, spans,
                  pos == selected ? selection_match : match_color);
         }
         cairo_surface_flush(r.surface); XFlush(r.d);
@@ -308,6 +325,7 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
             continue;
         }
         if (ev.type == ButtonPress) {
+            auto previous_selected = selected;
             if (ev.xbutton.button == Button2) XConvertSelection(r.d, XA_PRIMARY, utf8, paste_property, r.w, CurrentTime);
             else if (ev.xbutton.button == Button4 && selected > 0) --selected;
             else if (ev.xbutton.button == Button5 && selected + 1 < matches.size()) ++selected;
@@ -319,7 +337,8 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
             }
             if (selected < top) top = selected;
             if (c.lines > 0 && selected >= top + static_cast<std::size_t>(c.lines)) top = selected - c.lines + 1;
-            draw(); continue;
+            if (selected != previous_selected) draw();
+            continue;
         }
         if (ev.type != KeyPress) continue;
         KeySym key = NoSymbol; Status status; char small[128];
@@ -332,6 +351,7 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
             chars = buffer.data();
         }
         bool changed = false;
+        auto previous_cursor = cursor, previous_selected = selected;
         if (key == XK_Escape) return {false, input, 0, false};
         if (key == XK_Return || key == XK_KP_Enter) {
             bool has_selection = !(ev.xkey.state & ShiftMask) && !matches.empty();
@@ -372,6 +392,6 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
         if (changed) update();
         if (selected < top) top = selected;
         if (c.lines > 0 && selected >= top + static_cast<std::size_t>(c.lines)) top = selected - c.lines + 1;
-        draw();
+        if (changed || cursor != previous_cursor || selected != previous_selected) draw();
     }
 }

@@ -19,7 +19,9 @@ using namespace std::chrono_literals;
 
 static bool run(Display* d, const char* binary, const char* home, const char* name,
                 const char* args, const std::string& keys, int expected_status,
-                const std::string& expected_output) {
+                const std::string& expected_output, bool hold_grab = false) {
+    if (hold_grab && XGrabKeyboard(d, DefaultRootWindow(d), False, GrabModeAsync, GrabModeAsync, CurrentTime) != GrabSuccess)
+        return false;
     int input[2], output[2];
     if (pipe(input) || pipe(output)) { perror("pipe"); return false; }
     pid_t pid = fork();
@@ -37,6 +39,11 @@ static bool run(Display* d, const char* binary, const char* home, const char* na
     const char entries[] = "apple\nbanana\ncherry\n";
     bool ok = write(input[1], entries, sizeof(entries) - 1) == sizeof(entries) - 1;
     close(input[1]);
+    if (hold_grab) {
+        std::this_thread::sleep_for(300ms);
+        XUngrabKeyboard(d, CurrentTime);
+        XSync(d, False);
+    }
 
     // The application grabs the keyboard after mapping; wait for that grab before typing.
     bool ready = false;
@@ -97,6 +104,7 @@ int main(int argc, char** argv) {
     ok &= run(d, argv[1], home, "filtered original index", "--index", "cher\n", 0, "2\n");
     ok &= run(d, argv[1], home, "cancel", "", "\033", 1, "");
     ok &= run(d, argv[1], home, "backspace on empty", "", "\b\n", 0, "apple\n");
+    ok &= run(d, argv[1], home, "retry keyboard grab", "", "\n", 0, "apple\n", true);
     ok &= run(d, argv[1], home, "long unmatched input", "", std::string(256, 'z') + "\n", 0, std::string(256, 'z') + "\n");
     XCloseDisplay(d);
     rmdir(home);
