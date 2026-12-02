@@ -15,21 +15,21 @@ core = files('desktop.c', 'matcher.c', 'upstream/fuzzel/char32.c',
 fuzzer = executable('fuzzer', ['main.cpp', 'ui.cpp', 'icon.cpp', 'config.cpp', 'history.cpp', core, patched], dependencies: deps,
            include_directories: include_directories('.', 'upstream/fuzzel'),
            c_args: ['-D_GNU_SOURCE'], install: true)
-matcher_test = executable('test-matcher', ['test_matcher.c', 'matcher.c'])
+matcher_test = executable('test-matcher', ['test_matcher.c', 'matcher.c'], c_args: ['-UNDEBUG'])
 test('matcher', matcher_test)
-search_test = executable('test-search', ['test_search.cpp', 'matcher.c'], dependencies: dependency('glib-2.0'))
+search_test = executable('test-search', ['test_search.cpp', 'matcher.c'], dependencies: dependency('glib-2.0'), cpp_args: ['-UNDEBUG'])
 test('search', search_test)
-icon_test = executable('test-icon', ['test_icon.cpp', 'icon.cpp'], dependencies: dependency('cairo'))
+icon_test = executable('test-icon', ['test_icon.cpp', 'icon.cpp'], dependencies: dependency('cairo'), cpp_args: ['-UNDEBUG'])
 test('icon', icon_test)
-config_test = executable('test-config', ['test_config.cpp', 'config.cpp'])
+config_test = executable('test-config', ['test_config.cpp', 'config.cpp'], cpp_args: ['-UNDEBUG'])
 test('config', config_test)
-history_test = executable('test-history', ['test_history.cpp', 'history.cpp'])
+history_test = executable('test-history', ['test_history.cpp', 'history.cpp'], cpp_args: ['-UNDEBUG'])
 test('history', history_test)
 desktop_test = executable('test-desktop', ['test_desktop.c', 'desktop.c',
     'upstream/fuzzel/char32.c', 'upstream/fuzzel/debug.c', 'upstream/fuzzel/log.c',
     'upstream/fuzzel/xmalloc.c', 'upstream/fuzzel/xsnprintf.c', patched],
     dependencies: deps, include_directories: include_directories('.', 'upstream/fuzzel'),
-    c_args: ['-D_GNU_SOURCE'])
+    c_args: ['-D_GNU_SOURCE', '-UNDEBUG'])
 test('desktop', desktop_test)
 xtst = dependency('xtst', required: false)
 if xtst.found()
