@@ -65,33 +65,44 @@ int main(int argc, char** argv) {
         std::string history_error;
         if (!dmenu && !read_history(history, history_error)) std::cerr << "fuzzer: " << history_error << '\n';
         std::vector<std::vector<SearchText>> fields;
+        std::vector<std::uint64_t> counts;
+        fields.reserve(entries.size());
+        counts.reserve(entries.size());
         for (const auto& entry : entries) {
-            fields.push_back({SearchText(entry.text)});
+            fields.push_back({SearchText(entry.text, false)});
             if (!dmenu) {
+                const char* id = desktop_id(desktop.get(), entry.index);
+                auto it = history.find(id ? id : "");
+                counts.push_back(it == history.end() ? 0 : it->second);
                 const char* generic = desktop_generic_name(desktop.get(), entry.index);
                 const char* file = desktop_file(desktop.get(), entry.index);
-                if (generic) fields.back().emplace_back(generic);
+                if (generic) fields.back().emplace_back(generic, false);
                 if (file) {
                     const char* basename = std::strrchr(file, '/');
-                    fields.back().emplace_back(basename ? basename + 1 : file);
+                    fields.back().emplace_back(basename ? basename + 1 : file, false);
                 }
             }
         }
         auto filter = [&](const std::string& input) {
+            if (dmenu && input.empty()) {
+                std::vector<size_t> result(entries.size());
+                for (size_t i = 0; i < result.size(); ++i) result[i] = i;
+                return result;
+            }
+            SearchQuery query(input);
             std::vector<std::pair<size_t, size_t>> scored;
+            scored.reserve(entries.size());
             for (size_t i = 0; i < entries.size(); ++i) {
-                auto match = search(fields[i], input);
+                auto match = search(fields[i], query, false);
                 if (match.matched) scored.emplace_back(i, match.score);
             }
             std::stable_sort(scored.begin(), scored.end(), [&](const auto& a, const auto& b) {
                 if (a.second != b.second) return a.second > b.second;
                 if (dmenu) return false;
-                const char* aid = desktop_id(desktop.get(), entries[a.first].index);
-                const char* bid = desktop_id(desktop.get(), entries[b.first].index);
-                auto count = [&](const char* id) { auto it = history.find(id ? id : ""); return it == history.end() ? 0 : it->second; };
-                return count(aid) > count(bid);
+                return counts[a.first] > counts[b.first];
             });
             std::vector<size_t> result;
+            result.reserve(scored.size());
             for (const auto& item : scored) result.push_back(item.first);
             return result;
         };

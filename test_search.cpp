@@ -15,6 +15,17 @@ int main() {
     assert(unicode.matched && unicode.spans.size() == 2);
     assert(unicode.spans[0].start == 0 && unicode.spans[0].length == 2);
     assert(unicode.spans[1].start == 10 && unicode.spans[1].length == 7);
+    SearchQuery prepared("fire web");
+    auto full = search(fields, prepared);
+    auto score = search(fields, prepared, false);
+    assert(full.matched && score.matched && full.score == score.score && score.spans.empty());
+    assert(search(fields, SearchQuery("  \t "), false).matched);
+    assert(!search(fields, SearchQuery("\xff"), false).matched);
+    for (const char* text : {"İstanbul Straße", "Σίσυφος", "ﬃ", "hello"})
+        assert(SearchText(text).folded == SearchText(text, false).folded);
+    std::vector<SearchText> unmapped{SearchText("İstanbul Straße", false)};
+    auto unicode_score = search(unmapped, SearchQuery("i strasse"), false);
+    assert(unicode_score.matched && unicode_score.score == unicode.score && unicode_score.spans.empty());
     assert(!search({SearchText("abc")}, "\xff").matched);
     assert(!search({SearchText("\xff")}, "a").matched);
 }
