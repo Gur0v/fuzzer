@@ -42,9 +42,18 @@ int main() {
     icon(first / "icons/parent/a/inherited.svg", "#ff0000");
     icon(theme / "a/tie.svg", "#00ff00");
     icon(theme / "b/tie.svg", "#ff0000");
+    write(second / "icons/child/index.theme", "[Icon Theme]\nDirectories=c\n[c]\nSize=16\nType=Fixed\n");
     icon(second / "icons/child/a/tie.svg", "#0000ff");
+    icon(second / "icons/child/a/extended.svg", "#0000ff");
+    icon(second / "icons/child/c/ignored.svg", "#0000ff");
+    icon(first / "icons/parent/a/extended.svg", "#ff0000");
+    icon(second / "icons/child/a/directory-order.svg", "#0000ff");
+    icon(first / "icons/child/b/directory-order.svg", "#00ff00");
     assert(pixel("inherited") == 0xffff0000u);
     assert(pixel("tie") == 0xff00ff00u);
+    assert(pixel("extended") == 0xff0000ffu);
+    assert(pixel("directory-order") == 0xff0000ffu);
+    assert(!load_icon("ignored", "child", 16));
     assert(!load_icon("missing", "child", 16));
     // Metadata is retained, while icon existence is checked on each lookup.
     write(theme / "index.theme", "[Icon Theme]\nDirectories=b\n[b]\nSize=16\nType=Fixed\n");
