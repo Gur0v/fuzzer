@@ -3,6 +3,7 @@
 // Use a dedicated Xvfb display; never point this test at a desktop session.
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
+#include <X11/Xatom.h>
 #include <X11/extensions/XTest.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -19,7 +20,17 @@ using namespace std::chrono_literals;
 
 static bool run(Display* d, const char* binary, const char* home, const char* name,
                 const char* args, const std::string& keys, int expected_status,
-                const std::string& expected_output, bool hold_grab = false) {
+                const std::string& expected_output, bool hold_grab = false, int paste_test = 0) {
+    Atom clipboard = XInternAtom(d, "CLIPBOARD", False);
+    Atom utf8 = XInternAtom(d, "UTF8_STRING", False);
+    Atom incr = XInternAtom(d, "INCR", False);
+    Window owner = None;
+    if (paste_test) {
+        owner = XCreateSimpleWindow(d, DefaultRootWindow(d), 0, 0, 1, 1, 0, 0, 0);
+        XSetSelectionOwner(d, clipboard, owner, CurrentTime);
+        XSync(d, False);
+        if (XGetSelectionOwner(d, clipboard) != owner) { XDestroyWindow(d, owner); return false; }
+    }
     if (hold_grab && XGrabKeyboard(d, DefaultRootWindow(d), False, GrabModeAsync, GrabModeAsync, CurrentTime) != GrabSuccess)
         return false;
     int input[2], output[2];
@@ -56,9 +67,78 @@ static bool run(Display* d, const char* binary, const char* home, const char* na
         if (waitpid(pid, &child_status, WNOHANG) == pid) { pid = -1; break; }
         std::this_thread::sleep_for(10ms);
     }
+    if (ready && paste_test) {
+        auto key = [&](KeySym sym, bool press) {
+            return XTestFakeKeyEvent(d, XKeysymToKeycode(d, sym), press, CurrentTime) != 0;
+        };
+        auto paste_key = [&] { return key(XK_Control_L, true) && key(XK_v, true) && key(XK_v, false) && key(XK_Control_L, false); };
+        auto next_event = [&](int type, XEvent& ev) {
+            auto until = std::chrono::steady_clock::now() + 5s;
+            while (std::chrono::steady_clock::now() < until) {
+                if (XCheckTypedEvent(d, type, &ev)) return true;
+                std::this_thread::sleep_for(10ms);
+            }
+            return false;
+        };
+        ok &= paste_key(); XFlush(d);
+        XEvent ev{};
+        bool got = next_event(SelectionRequest, ev);
+        ok &= got && ev.xselectionrequest.selection == clipboard && ev.xselectionrequest.target == utf8;
+        if (got && paste_test == 1) {
+            XEvent reply{}; reply.xselection.type = SelectionNotify;
+            reply.xselection.display = d; reply.xselection.requestor = ev.xselectionrequest.requestor;
+            reply.xselection.selection = clipboard; reply.xselection.target = utf8;
+            reply.xselection.time = ev.xselectionrequest.time; reply.xselection.property = None;
+            XSendEvent(d, reply.xselection.requestor, False, 0, &reply); XFlush(d);
+            got = next_event(SelectionRequest, ev);
+            ok &= got && ev.xselectionrequest.target == XA_STRING;
+            if (got) {
+                const unsigned char latin1[] = {'c', 'a', 'f', 0xe9};
+                XChangeProperty(d, ev.xselectionrequest.requestor, ev.xselectionrequest.property, XA_STRING, 8,
+                                PropModeReplace, latin1, sizeof(latin1));
+                reply.xselection.requestor = ev.xselectionrequest.requestor;
+                reply.xselection.target = XA_STRING; reply.xselection.property = ev.xselectionrequest.property;
+                reply.xselection.time = ev.xselectionrequest.time;
+                XSendEvent(d, reply.xselection.requestor, False, 0, &reply); XFlush(d);
+            }
+        } else if (got) {
+            auto request = ev.xselectionrequest;
+            XSelectInput(d, request.requestor, PropertyChangeMask);
+            unsigned long size = 6;
+            XChangeProperty(d, request.requestor, request.property, incr, 32, PropModeReplace,
+                            reinterpret_cast<unsigned char*>(&size), 1);
+            XEvent reply{}; reply.xselection.type = SelectionNotify; reply.xselection.display = d;
+            reply.xselection.requestor = request.requestor; reply.xselection.selection = clipboard;
+            reply.xselection.target = utf8; reply.xselection.property = request.property; reply.xselection.time = request.time;
+            XSendEvent(d, request.requestor, False, 0, &reply); XFlush(d);
+            auto deleted = [&] {
+                XEvent property{};
+                while (next_event(PropertyNotify, property))
+                    if (property.xproperty.window == request.requestor && property.xproperty.atom == request.property &&
+                        property.xproperty.state == PropertyDelete) return true;
+                return false;
+            };
+            bool acknowledged = deleted(); ok &= acknowledged;
+            if (acknowledged) {
+                ok &= paste_key(); XSync(d, False);
+                // The second shortcut is processed before the next chunk arrives.
+                std::this_thread::sleep_for(200ms);
+                XEvent extra{}; ok &= !XCheckTypedEvent(d, SelectionRequest, &extra);
+                const unsigned char chunk[] = "foobar";
+                XChangeProperty(d, request.requestor, request.property, utf8, 8, PropModeReplace, chunk, 6); XFlush(d);
+                acknowledged = deleted(); ok &= acknowledged;
+                if (acknowledged) {
+                    XChangeProperty(d, request.requestor, request.property, utf8, 8, PropModeReplace, nullptr, 0); XFlush(d);
+                    ok &= deleted();
+                }
+            }
+        }
+        // A round trip alone does not guarantee the client processed the final property.
+        std::this_thread::sleep_for(200ms);
+    }
     if (ready) {
         for (char c : keys) {
-            KeySym sym = c == '\n' ? XK_Return : c == '\b' ? XK_BackSpace : c == '\033' ? XK_Escape : static_cast<unsigned char>(c);
+            KeySym sym = c == '\n' ? XK_Return : c == '\b' ? XK_BackSpace : c == '\t' ? XK_Tab : c == '\033' ? XK_Escape : static_cast<unsigned char>(c);
             KeyCode code = XKeysymToKeycode(d, sym);
             if (!code || !XTestFakeKeyEvent(d, code, True, CurrentTime) ||
                 !XTestFakeKeyEvent(d, code, False, CurrentTime)) { ok = false; break; }
@@ -79,6 +159,7 @@ static bool run(Display* d, const char* binary, const char* home, const char* na
     while ((n = read(output[0], buffer, sizeof(buffer))) > 0) result.append(buffer, n);
     close(output[0]);
     ok = ok && exited && WIFEXITED(status) && WEXITSTATUS(status) == expected_status && result == expected_output;
+    if (owner) XDestroyWindow(d, owner);
     std::printf("%s: %s\n", ok ? "PASS" : "FAIL", name);
     if (!ok) std::fprintf(stderr, "  ready=%d exited=%d status=%d output='%s'\n", ready, exited, status, result.c_str());
     return ok;
@@ -104,8 +185,11 @@ int main(int argc, char** argv) {
     ok &= run(d, argv[1], home, "filtered original index", "--index", "cher\n", 0, "2\n");
     ok &= run(d, argv[1], home, "cancel", "", "\033", 1, "");
     ok &= run(d, argv[1], home, "backspace on empty", "", "\b\n", 0, "apple\n");
+    ok &= run(d, argv[1], home, "ignore tab control", "", "z\t\n", 0, "z\n");
     ok &= run(d, argv[1], home, "retry keyboard grab", "", "\n", 0, "apple\n", true);
     ok &= run(d, argv[1], home, "long unmatched input", "", std::string(256, 'z') + "\n", 0, std::string(256, 'z') + "\n");
+    ok &= run(d, argv[1], home, "clipboard STRING fallback", "", "\n", 0, "caf\xc3\xa9\n", false, 1);
+    ok &= run(d, argv[1], home, "serialize INCR pastes", "", "\n", 0, "foobar\n", false, 2);
     XCloseDisplay(d);
     rmdir(home);
     return ok ? 0 : 1;
