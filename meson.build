@@ -22,7 +22,7 @@ test('search', search_test)
 icon_test = executable('test-icon', ['test_icon.cpp', 'icon.cpp'], dependencies: [dependency('cairo'), dependency('librsvg-2.0', version: '>=2.46')], cpp_args: ['-UNDEBUG'])
 test('icon', icon_test)
 config_test = executable('test-config', ['test_config.cpp', 'config.cpp'], cpp_args: ['-UNDEBUG'])
-test('config', config_test)
+test('config', config_test, args: [fuzzer])
 history_test = executable('test-history', ['test_history.cpp', 'history.cpp'], cpp_args: ['-UNDEBUG'])
 test('history', history_test)
 desktop_test = executable('test-desktop', ['test_desktop.c', 'desktop.c',

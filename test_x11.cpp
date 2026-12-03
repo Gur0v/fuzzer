@@ -101,6 +101,31 @@ static bool run(Display* d, const char* binary, const char* home, const char* na
                 reply.xselection.time = ev.xselectionrequest.time;
                 XSendEvent(d, reply.xselection.requestor, False, 0, &reply); XFlush(d);
             }
+        } else if (got && paste_test >= 3 && paste_test <= 5) {
+            auto old = ev.xselectionrequest;
+            if (paste_test == 3) std::this_thread::sleep_for(2300ms);
+            else {
+                ok &= key(XK_a, true) && key(XK_a, false);
+                if (paste_test == 5) ok &= key(XK_Left, true) && key(XK_Left, false);
+                XFlush(d);
+                std::this_thread::sleep_for(200ms);
+            }
+            ok &= paste_key(); XFlush(d);
+            got = next_event(SelectionRequest, ev);
+            ok &= got;
+            if (got) {
+                auto request = ev.xselectionrequest;
+                const unsigned char fresh[] = "new";
+                ok &= old.requestor != request.requestor;
+                XEvent reply{}; reply.xselection.type = SelectionNotify; reply.xselection.display = d;
+                reply.xselection.requestor = old.requestor; reply.xselection.selection = clipboard;
+                reply.xselection.target = utf8; reply.xselection.property = None; reply.xselection.time = old.time;
+                XSendEvent(d, request.requestor, False, 0, &reply);
+                XChangeProperty(d, request.requestor, request.property, utf8, 8, PropModeReplace, fresh, 3);
+                reply.xselection.requestor = request.requestor; reply.xselection.property = request.property;
+                reply.xselection.time = request.time;
+                XSendEvent(d, request.requestor, False, 0, &reply); XFlush(d);
+            }
         } else if (got) {
             auto request = ev.xselectionrequest;
             XSelectInput(d, request.requestor, PropertyChangeMask);
@@ -120,14 +145,16 @@ static bool run(Display* d, const char* binary, const char* home, const char* na
             };
             bool acknowledged = deleted(); ok &= acknowledged;
             if (acknowledged) {
-                ok &= paste_key(); XSync(d, False);
-                // The second shortcut is processed before the next chunk arrives.
-                std::this_thread::sleep_for(200ms);
-                XEvent extra{}; ok &= !XCheckTypedEvent(d, SelectionRequest, &extra);
+                if (paste_test == 2) {
+                    ok &= paste_key(); XSync(d, False);
+                    std::this_thread::sleep_for(200ms);
+                    XEvent extra{}; ok &= !XCheckTypedEvent(d, SelectionRequest, &extra);
+                } else std::this_thread::sleep_for(1200ms);
                 const unsigned char chunk[] = "foobar";
                 XChangeProperty(d, request.requestor, request.property, utf8, 8, PropModeReplace, chunk, 6); XFlush(d);
                 acknowledged = deleted(); ok &= acknowledged;
                 if (acknowledged) {
+                    if (paste_test == 6) std::this_thread::sleep_for(1200ms);
                     XChangeProperty(d, request.requestor, request.property, utf8, 8, PropModeReplace, nullptr, 0); XFlush(d);
                     ok &= deleted();
                 }
@@ -190,6 +217,10 @@ int main(int argc, char** argv) {
     ok &= run(d, argv[1], home, "long unmatched input", "", std::string(256, 'z') + "\n", 0, std::string(256, 'z') + "\n");
     ok &= run(d, argv[1], home, "clipboard STRING fallback", "", "\n", 0, "caf\xc3\xa9\n", false, 1);
     ok &= run(d, argv[1], home, "serialize INCR pastes", "", "\n", 0, "foobar\n", false, 2);
+    ok &= run(d, argv[1], home, "stalled paste recovers", "", "\n", 0, "new\n", false, 3);
+    ok &= run(d, argv[1], home, "edit cancels paste", "", "\n", 0, "anew\n", false, 4);
+    ok &= run(d, argv[1], home, "cursor move cancels paste", "", "\n", 0, "newa\n", false, 5);
+    ok &= run(d, argv[1], home, "slow INCR progress", "", "\n", 0, "foobar\n", false, 6);
     XCloseDisplay(d);
     rmdir(home);
     return ok ? 0 : 1;

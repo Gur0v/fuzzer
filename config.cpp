@@ -29,7 +29,9 @@ bool config_path_from_args(int argc, const char* const argv[], std::string& path
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--") break;
-        if (arg == "--config") {
+        if (arg == "-p" || arg == "--prompt" || arg == "-l" || arg == "--lines") {
+            if (i + 1 < argc) ++i;
+        } else if (arg == "--config") {
             if (++i == argc || !argv[i][0] || argv[i][0] == '-') {
                 std::cerr << "--config requires a path\n";
                 return false;
@@ -72,7 +74,10 @@ bool load_config(Config& config, const std::string& path) {
         if (line.empty() || line[0] == '#') continue;
         if (line[0] == '[' && line.back() == ']') {
             section = trim(line.substr(1, line.size() - 2));
-            if (section.empty()) ok = false;
+            if (section.empty()) {
+                std::cerr << file << ':' << lineno << ": empty section name\n";
+                ok = false;
+            }
             continue;
         }
         auto eq = line.find('=');

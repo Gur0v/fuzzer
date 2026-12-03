@@ -313,7 +313,35 @@
  #include "xdg.h"
  
  #include <assert.h>
-@@ -431,59 +432,7 @@
+@@ -123,5 +124,6 @@
+ {
+     bool is_desktop_entry = false;
++    bool is_application = false;
+
+     tll(char *) action_names = tll_init();
+
+@@ -279,7 +281,10 @@
+                 }
+             }
+
+-            if (strcmp(key, "Name") == 0) {
++            if (action == default_action && strcmp(key, "Type") == 0 && locale_score == 1) {
++                is_application = strcmp(value, "Application") == 0;
++            }
++            else if (strcmp(key, "Name") == 0) {
+                 if (locale_score > action->name_locale_score) {
+                     free(action->name);
+                     action->name = ambstoc32(value);
+@@ -411,7 +416,7 @@
+     tll_foreach(actions, it) {
+         struct action *a = &it->item;
+
+-        if (!is_desktop_entry) {
++        if (!is_desktop_entry || !is_application) {
+             free(a->name);
+             free(a->generic_name);
+             free(a->app_id);
+@@ -431,59 +436,7 @@
  
          if (a->name == NULL)
              a->name = ambstoc32("<no title>");

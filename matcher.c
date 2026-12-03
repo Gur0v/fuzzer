@@ -66,8 +66,10 @@ matcher_fzf(const char *candidate, const char *pattern,
     if (!candidate || !pattern || (!spans && capacity) ||
         !valid(candidate) || !valid(pattern)) return -1;
 
+    const char *original_pattern = pattern;
     const char *search = candidate;
     size_t total = 0, best_score = 0;
+    int fallback = 0;
     while (*pattern) {
         const char *best = NULL, *best_end = NULL, *best_pattern = NULL;
         size_t longest = 0;
@@ -83,9 +85,16 @@ matcher_fzf(const char *candidate, const char *pattern,
             if (length > longest) {
                 longest = length; best = start; best_end = h; best_pattern = p;
             }
-            if (!*p) break;
+            if (!*p || (fallback && length)) break;
         }
-        if (!longest) return 0;
+        if (!longest) {
+            if (fallback) return 0;
+            fallback = 1;
+            search = candidate;
+            pattern = original_pattern;
+            total = best_score = 0;
+            continue;
+        }
         if (spans && total < capacity) {
             spans[total].start = (size_t)(best - candidate);
             spans[total].length = (size_t)(best_end - best);

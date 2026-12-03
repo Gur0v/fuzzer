@@ -15,6 +15,7 @@
 #include <climits>
 #include <chrono>
 #include <thread>
+#include <poll.h>
 #include <cstdlib>
 #include <cctype>
 #include <cmath>
@@ -209,14 +210,26 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
     Atom clipboard = XInternAtom(r.d, "CLIPBOARD", False);
     Atom utf8 = XInternAtom(r.d, "UTF8_STRING", False);
     Atom paste_property = XInternAtom(r.d, "FUZZER_PASTE", False);
+    Window paste_window = None;
     Atom incr = XInternAtom(r.d, "INCR", False);
     bool receiving = false, pending = false;
     Atom paste_selection = None, paste_target = None;
+    Time paste_time = CurrentTime;
     std::string paste;
-    auto request_paste = [&](Atom selection) {
+    auto paste_deadline = std::chrono::steady_clock::now();
+    auto cancel_paste = [&] {
+        if (paste_window) XDestroyWindow(r.d, paste_window);
+        paste_window = None;
+        pending = receiving = false;
+        paste.clear();
+    };
+    auto request_paste = [&](Atom selection, Time time) {
         if (pending) return;
-        pending = true; paste_selection = selection; paste_target = utf8;
-        XConvertSelection(r.d, selection, paste_target, paste_property, r.w, CurrentTime);
+        paste_window = XCreateSimpleWindow(r.d, r.w, 0, 0, 1, 1, 0, 0, 0);
+        XSelectInput(r.d, paste_window, PropertyChangeMask);
+        pending = true; paste_selection = selection; paste_target = utf8; paste_time = time;
+        paste_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        XConvertSelection(r.d, selection, paste_target, paste_property, paste_window, paste_time);
     };
     int scroll = 0;
     auto draw = [&] {
@@ -292,14 +305,24 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
                     it = highlights.emplace(matches[pos], search({SearchText(e.text)}, input).spans).first;
                 spans = &it->second;
             }
+            cairo_save(r.cr);
+            cairo_rectangle(r.cr, x + offset, yy, std::max(0, available - offset), row);
+            cairo_clip(r.cr);
             text(e.text, x + offset, yy, available - offset,
                  pos == selected ? selection_text : foreground, spans,
                  pos == selected ? selection_match : match_color);
+            cairo_restore(r.cr);
         }
         cairo_surface_flush(r.surface); XFlush(r.d);
     };
     draw();
     for (;;) {
+        if (pending && std::chrono::steady_clock::now() >= paste_deadline) cancel_paste();
+        if (pending && !XPending(r.d)) {
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(paste_deadline - std::chrono::steady_clock::now()).count();
+            pollfd fd{ConnectionNumber(r.d), POLLIN, 0};
+            if (poll(&fd, 1, static_cast<int>(std::max<int64_t>(1, ms))) <= 0) continue;
+        }
         XEvent ev; XNextEvent(r.d, &ev);
         if (ev.type == DestroyNotify && ev.xdestroywindow.window == r.w) {
             r.w = 0;
@@ -311,25 +334,30 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
         if (ev.type == FocusOut) { XUnsetICFocus(r.ic); continue; }
         if (ev.type == ClientMessage && static_cast<Atom>(ev.xclient.data.l[0]) == wm_delete)
             return {false, input, 0, false};
-        if (ev.type == SelectionNotify && pending && !receiving &&
+        if (ev.type == SelectionNotify && pending && !receiving && ev.xselection.requestor == paste_window &&
             ev.xselection.selection == paste_selection && ev.xselection.target == paste_target &&
-            ev.xselection.property == None) {
+            ev.xselection.time == paste_time && ev.xselection.property == None) {
             if (paste_target == utf8) {
                 paste_target = XA_STRING;
-                XConvertSelection(r.d, paste_selection, paste_target, paste_property, r.w, CurrentTime);
-            } else pending = false;
+                XConvertSelection(r.d, paste_selection, paste_target, paste_property, paste_window, paste_time);
+            } else cancel_paste();
             continue;
         }
-        if ((ev.type == SelectionNotify && pending && !receiving && ev.xselection.selection == paste_selection &&
-             ev.xselection.target == paste_target && ev.xselection.property == paste_property) ||
-            (ev.type == PropertyNotify && receiving && ev.xproperty.atom == paste_property && ev.xproperty.state == PropertyNewValue)) {
+        if ((ev.type == SelectionNotify && pending && !receiving && ev.xselection.requestor == paste_window &&
+             ev.xselection.selection == paste_selection && ev.xselection.target == paste_target && ev.xselection.property == paste_property) ||
+            (ev.type == PropertyNotify && receiving && ev.xproperty.window == paste_window &&
+             ev.xproperty.atom == paste_property && ev.xproperty.state == PropertyNewValue)) {
             Atom type; int format; unsigned long n, remaining; unsigned char* data = nullptr;
-            int result = XGetWindowProperty(r.d, r.w, paste_property, 0, 262144, True, AnyPropertyType, &type, &format, &n, &remaining, &data);
+            int result = XGetWindowProperty(r.d, paste_window, paste_property, 0, 262144, True, AnyPropertyType, &type, &format, &n, &remaining, &data);
             if (ev.type == SelectionNotify && result == Success && type == incr && format == 32 && !remaining) {
                 receiving = true;
+                paste_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
                 paste.clear();
             } else if (result == Success && type == paste_target && format == 8 && !remaining && n <= 1048576 - paste.size()) {
-                if (n && data) paste.append(reinterpret_cast<char*>(data), n);
+                if (n && data) {
+                    paste.append(reinterpret_cast<char*>(data), n);
+                    paste_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                }
                 if (!receiving || !n) {
                     if (paste_target == XA_STRING) {
                         gsize written = 0;
@@ -341,18 +369,17 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
                         paste.erase(std::remove_if(paste.begin(), paste.end(), [](unsigned char ch) { return ch < 32 || ch == 127; }), paste.end());
                         input.insert(cursor, paste); cursor += paste.size(); update(); draw();
                     }
-                    paste.clear(); receiving = false; pending = false;
+                    cancel_paste();
                 }
             } else {
-                paste.clear(); receiving = false; pending = false;
-                XDeleteProperty(r.d, r.w, paste_property);
+                cancel_paste();
             }
             if (data) XFree(data);
             continue;
         }
         if (ev.type == ButtonPress) {
             auto previous_selected = selected;
-            if (ev.xbutton.button == Button2) request_paste(XA_PRIMARY);
+            if (ev.xbutton.button == Button2) request_paste(XA_PRIMARY, ev.xbutton.time);
             else if (ev.xbutton.button == Button4 && selected > 0) --selected;
             else if (ev.xbutton.button == Button5 && selected + 1 < matches.size()) ++selected;
             else if (ev.xbutton.button == Button1 && ev.xbutton.x >= c.border + c.hpad && ev.xbutton.x < width - c.border - c.hpad) {
@@ -384,7 +411,7 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
             return {true, input, has_selection ? entries[matches[selected]].index : 0, has_selection};
         }
         bool ctrl = ev.xkey.state & ControlMask;
-        if (ctrl && (key == XK_v || key == XK_V)) request_paste(clipboard);
+        if (ctrl && (key == XK_v || key == XK_V)) request_paste(clipboard, ev.xkey.time);
         else if (ctrl && (key == XK_a || key == XK_A)) cursor = 0;
         else if (ctrl && (key == XK_e || key == XK_E)) cursor = input.size();
         else if (ctrl && (key == XK_b || key == XK_B)) cursor = previous(input, cursor);
@@ -418,6 +445,7 @@ UIResult run_ui(const UIConfig& c, const std::vector<Entry>& entries,
                 if (ch >= 32 && ch != 127) { input.insert(cursor++, 1, chars[i]); changed = true; }
             }
         }
+        if (changed || cursor != previous_cursor) cancel_paste();
         if (changed) update();
         if (selected < top) top = selected;
         if (c.lines > 0 && selected >= top + static_cast<std::size_t>(c.lines)) top = selected - c.lines + 1;

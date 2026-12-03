@@ -21,6 +21,15 @@ int main(int argc, char** argv) {
     try {
         Config config;
         std::string path;
+        for (int i = 1; i < argc; ++i) {
+            std::string arg = argv[i];
+            if (arg == "--") break;
+            if (arg == "--help" || arg == "-h") {
+                std::cout << "Usage: fuzzer [-d] [-p prompt] [-l lines] [-i] [--index] [--config path]\n";
+                return 0;
+            }
+            if (arg == "--config" || arg == "-p" || arg == "--prompt" || arg == "-l" || arg == "--lines") ++i;
+        }
         if (!config_path_from_args(argc, argv, path) || !load_config(config, path)) return 1;
         bool dmenu = std::string(argv[0]).substr(std::string(argv[0]).find_last_of('/') + 1) == "dmenu";
         bool index = false;
@@ -39,9 +48,6 @@ int main(int argc, char** argv) {
                     if (!*argv[i] || *end || n < 1 || n > 1000) throw std::runtime_error("invalid line count");
                     config.ui.lines = static_cast<int>(n);
                 }
-            } else if (arg == "--help" || arg == "-h") {
-                std::cout << "Usage: fuzzer [-d] [-p prompt] [-l lines] [-i] [--index] [--config path]\n";
-                return 0;
             } else throw std::runtime_error("unknown option: " + arg);
         }
         if (index && !dmenu) throw std::runtime_error("--index requires --dmenu");
