@@ -15,7 +15,7 @@ An X11 application launcher and dmenu-style picker inspired by [fuzzel](https://
 ### Dependencies
 
 - Git, Meson, Ninja, `patch`, and C11 and C++17 compilers
-- Xlib, XRandR, Cairo, Pango, Fontconfig, and GLib
+- Xlib, XRandR, Cairo, librsvg 2.46 or newer, Pango, Fontconfig, and GLib
 - pixman, fcft, and tllist
 
 ### Build from source
@@ -79,4 +79,4 @@ The example lists supported settings. The repository copy is not loaded automati
 
 ## License and attribution
 
-Fuzzer's original code is licensed under the [BSD 2-Clause License](LICENSE). It uses code derived from [fuzzel](https://codeberg.org/dnkl/fuzzel) under the MIT license, including the adapted matching algorithm; see [fuzzel's license](upstream/fuzzel/LICENSE). The upstream checkout also includes NanoSVG under its own [license](upstream/fuzzel/3rd-party/nanosvg/LICENSE.txt).
+Fuzzer's original code is licensed under the [BSD 2-Clause License](LICENSE). It uses code derived from [fuzzel](https://codeberg.org/dnkl/fuzzel) under the MIT license, including the adapted matching algorithm; see [fuzzel's license](upstream/fuzzel/LICENSE).

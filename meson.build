@@ -1,6 +1,6 @@
 project('fuzzer', ['c', 'cpp'], version: '0.1.0', default_options: ['c_std=c11', 'cpp_std=c++17', 'warning_level=2'])
 
-deps = [dependency('x11'), dependency('xrandr'), dependency('cairo'),
+deps = [dependency('x11'), dependency('xrandr'), dependency('cairo'), dependency('librsvg-2.0', version: '>=2.46'),
         dependency('pangocairo'), dependency('pangoft2'), dependency('fontconfig'), dependency('glib-2.0'), dependency('fcft'),
         dependency('pixman-1'), dependency('tllist'), dependency('threads')]
 upstream = meson.current_source_dir() / 'upstream/fuzzel'
@@ -19,7 +19,7 @@ matcher_test = executable('test-matcher', ['test_matcher.c', 'matcher.c'], c_arg
 test('matcher', matcher_test)
 search_test = executable('test-search', ['test_search.cpp', 'matcher.c'], dependencies: dependency('glib-2.0'), cpp_args: ['-UNDEBUG'])
 test('search', search_test)
-icon_test = executable('test-icon', ['test_icon.cpp', 'icon.cpp'], dependencies: dependency('cairo'), cpp_args: ['-UNDEBUG'])
+icon_test = executable('test-icon', ['test_icon.cpp', 'icon.cpp'], dependencies: [dependency('cairo'), dependency('librsvg-2.0', version: '>=2.46')], cpp_args: ['-UNDEBUG'])
 test('icon', icon_test)
 config_test = executable('test-config', ['test_config.cpp', 'config.cpp'], cpp_args: ['-UNDEBUG'])
 test('config', config_test)

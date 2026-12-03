@@ -1,9 +1,6 @@
 #include "icon.hpp"
 
-#define NANOSVG_IMPLEMENTATION
-#include "upstream/fuzzel/3rd-party/nanosvg/src/nanosvg.h"
-#define NANOSVGRAST_IMPLEMENTATION
-#include "upstream/fuzzel/3rd-party/nanosvg/src/nanosvgrast.h"
+#include <librsvg/rsvg.h>
 
 #include <algorithm>
 #include <cmath>
@@ -153,28 +150,18 @@ std::string lookup(const std::string& name, const std::string& theme, int size,
 cairo_surface_t* render(const std::string& path, int size) {
     cairo_surface_t* source = nullptr;
     if (path.size() >= 4 && path.substr(path.size() - 4) == ".svg") {
-        NSVGimage* image = nsvgParseFromFile(path.c_str(), "px", 96);
+        RsvgHandle* image = rsvg_handle_new_from_file(path.c_str(), nullptr);
         if (!image) return nullptr;
-        if (!std::isfinite(image->width) || !std::isfinite(image->height) || image->width <= 0 || image->height <= 0) { nsvgDelete(image); return nullptr; }
         source = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, size, size);
-        NSVGrasterizer* raster = nsvgCreateRasterizer();
-        if (cairo_surface_status(source) != CAIRO_STATUS_SUCCESS || !raster) {
-            if (raster) nsvgDeleteRasterizer(raster);
-            cairo_surface_destroy(source); nsvgDelete(image); return nullptr;
-        }
-        std::vector<unsigned char> pixels(static_cast<size_t>(size) * size * 4);
-        float scale = std::min(size / image->width, size / image->height);
-        nsvgRasterize(raster, image, (size - image->width * scale) / 2, (size - image->height * scale) / 2, scale, pixels.data(), size, size, size * 4);
-        unsigned char* out = cairo_image_surface_get_data(source);
-        int stride = cairo_image_surface_get_stride(source);
-        for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) {
-            const unsigned char* p = &pixels[(static_cast<size_t>(y) * size + x) * 4];
-            unsigned a = p[3];
-            auto* row = reinterpret_cast<unsigned int*>(out + y * stride);
-            row[x] = (a << 24) | ((p[0] * a / 255) << 16) | ((p[1] * a / 255) << 8) | (p[2] * a / 255);
-        }
-        cairo_surface_mark_dirty(source);
-        nsvgDeleteRasterizer(raster); nsvgDelete(image);
+        cairo_t* cr = cairo_create(source);
+        RsvgRectangle viewport = {0, 0, static_cast<double>(size), static_cast<double>(size)};
+        bool ok = cairo_surface_status(source) == CAIRO_STATUS_SUCCESS &&
+                  cairo_status(cr) == CAIRO_STATUS_SUCCESS &&
+                  rsvg_handle_render_document(image, cr, &viewport, nullptr) &&
+                  cairo_status(cr) == CAIRO_STATUS_SUCCESS;
+        cairo_destroy(cr);
+        g_object_unref(image);
+        if (!ok) { cairo_surface_destroy(source); return nullptr; }
         return source;
     }
     source = cairo_image_surface_create_from_png(path.c_str());

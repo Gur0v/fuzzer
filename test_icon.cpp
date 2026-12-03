@@ -59,5 +59,18 @@ int main() {
     write(theme / "index.theme", "[Icon Theme]\nDirectories=b\n[b]\nSize=16\nType=Fixed\n");
     icon(theme / "a/missing.svg", "#0000ff");
     assert(pixel("missing") == 0xff0000ffu);
+    auto masked = root / "masked.svg";
+    write(masked, "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='10 10 16 16'>"
+                  "<mask id='m' maskUnits='userSpaceOnUse' x='10' y='10' width='16' height='16'>"
+                  "<rect x='10' y='10' width='8' height='16' fill='white'/></mask>"
+                  "<rect x='10' y='10' width='16' height='16' fill='red' mask='url(#m)'/></svg>");
+    cairo_surface_t* surface = load_icon(masked.string(), "", 16);
+    assert(surface);
+    cairo_surface_flush(surface);
+    auto* row = reinterpret_cast<unsigned*>(cairo_image_surface_get_data(surface) + 8 * cairo_image_surface_get_stride(surface));
+    assert(row[4] == 0xffff0000u && row[12] == 0);
+    cairo_surface_destroy(surface);
+    write(masked, "not svg");
+    assert(!load_icon(masked.string(), "", 16));
     fs::remove_all(root);
 }
